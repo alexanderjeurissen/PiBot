@@ -1,10 +1,22 @@
 import { setImmediate } from "node:timers/promises";
 import { CronExpressionParser } from "cron-parser";
 
+// The library resolves a DST fold or gap from where a sequence starts: one started inside the
+// repeated hour yields its second copy, one started after a skipped time never yields the
+// shifted run. Starting a little earlier and dropping what falls before the window makes a
+// scan of any width agree with one long scan, so minute polling neither runs twice nor skips.
+const DST_LEAD_MS = 3 * 3600000;
+
 export function nextCron(expr: string, timezone: string, after: number) {
-  return CronExpressionParser.parse(expr, { tz: timezone, currentDate: new Date(after) })
-    .next()
-    .getTime();
+  // Same lead as the scan below, so the next run shown and woken for is the one that will fire.
+  const sequence = CronExpressionParser.parse(expr, {
+    tz: timezone,
+    currentDate: new Date(after - DST_LEAD_MS),
+  });
+  for (;;) {
+    const at = sequence.next().getTime();
+    if (at > after) return at;
+  }
 }
 
 // Forward iteration preserves the library's DST fold de-duplication; prev() does not.
@@ -37,14 +49,15 @@ async function forward(
 ) {
   const sequence = CronExpressionParser.parse(expr, {
     tz: timezone,
-    currentDate: new Date(from),
+    currentDate: new Date(from - DST_LEAD_MS),
     endDate: new Date(to),
   });
   let latest: number | null = null;
   for (let n = 0; sequence.hasNext(); n++) {
     signal.throwIfAborted();
     if (n >= 250000) throw new Error("cron_scan_budget");
-    latest = sequence.next().getTime();
+    const at = sequence.next().getTime();
+    if (at > from) latest = at;
     if (n % 256 === 0) await setImmediate(undefined, { signal });
   }
   return latest;
