@@ -140,9 +140,13 @@ const antigravityNetwork = [
  * `~/.gemini/antigravity-cli` holds its sessions, logs and caches. `~/.gemini/config` is its
  * global customization root (hooks.json, mcp_config.json, plugins, skills, config.json with the
  * enabled plugins): read only, because anything written there runs later outside any sandbox.
+ * `~/.gemini/antigravity-unified-session` is a 0-byte marker file that agy 1.6.1+ stats during
+ * silent keyring auth to detect a unified App+CLI session; without read access, Seatbelt returns
+ * EPERM and ACP fails with auth_required.
  */
 const antigravityState = ".gemini/antigravity-cli";
 const antigravityConfig = ".gemini/config";
+const antigravityUnifiedSession = ".gemini/antigravity-unified-session";
 
 /**
  * DeepSeek Harness talks to the DeepSeek API with the key saved in its own settings, and to the
@@ -347,8 +351,9 @@ export const AGENTS: readonly AgentDescriptor[] = [
     allowances: {
       darwin: {
         readWrite: [antigravityState],
-        // Its login lives in the OS keyring (the login keychain on macOS).
-        readOnly: [antigravityConfig, keychain],
+        // Its login lives in the OS keyring (the login keychain on macOS); agy 1.6.1+ stats the
+        // unified-session marker first to decide whether to load the unified keychain token.
+        readOnly: [antigravityConfig, antigravityUnifiedSession, keychain],
         machLookup: trustd,
         unixSockets: [],
         network: antigravityNetwork,
@@ -360,14 +365,14 @@ export const AGENTS: readonly AgentDescriptor[] = [
       },
       linux: {
         readWrite: [antigravityState],
-        readOnly: [antigravityConfig],
+        readOnly: [antigravityConfig, antigravityUnifiedSession],
         machLookup: [],
         unixSockets: [],
         network: antigravityNetwork,
       },
       win32: {
         readWrite: [antigravityState],
-        readOnly: [antigravityConfig],
+        readOnly: [antigravityConfig, antigravityUnifiedSession],
         machLookup: [],
         unixSockets: [],
         network: antigravityNetwork,

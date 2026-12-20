@@ -38,10 +38,13 @@ export const AGENT_SANDBOX_EXCEPTIONS: Readonly<Record<string, "readWrite" | "re
   ".claude.json": "readWrite",
   ".cursor": "readWrite",
   ".config/opencode": "readWrite",
-  // Antigravity: its sessions and logs, and its global customizations read only (hooks, MCP
-  // servers and plugins there run later outside any sandbox). The rest of ~/.gemini stays hidden.
+  // Antigravity: its sessions and logs, its global customizations read only (hooks, MCP servers
+  // and plugins there run later outside any sandbox), and its 0-byte unified-session marker read
+  // only (agy 1.6.1+ stats it before loading the unified keychain token). The rest of ~/.gemini
+  // stays hidden.
   ".gemini/antigravity-cli": "readWrite",
   ".gemini/config": "readOnly",
+  ".gemini/antigravity-unified-session": "readOnly",
   // DeepSeek Harness: its profiles, sessions and saved DeepSeek key.
   ".dsh": "readWrite",
   // The login keychain file only, never the Keychains folder (Claude and Cursor keep
