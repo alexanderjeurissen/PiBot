@@ -15,6 +15,7 @@ jobs:
     env:
       MULTICA_API_URL: https://multica.pibot.space
       MULTICA_WORKSPACE_ID: 3638c25a-f012-43d5-a5ca-b4b4ac657297
+      MULTICA_PROJECT_ID: c26c989d-8dd1-4e68-a7be-6ee43b67b50b
       MULTICA_FROM_GITHUB_LABEL_ID: 15b12fd6-c5d7-45a4-8ccb-5263bd39d91a
       MULTICA_ISSUE_PREFIX: PIBOT
       MULTICA_TOKEN: ${{ secrets.MULTICA_TOKEN }}
@@ -39,6 +40,7 @@ jobs:
 
           api_url = os.environ["MULTICA_API_URL"].rstrip("/")
           workspace_id = os.environ["MULTICA_WORKSPACE_ID"]
+          project_id = os.environ.get("MULTICA_PROJECT_ID", "").strip() or None
           label_id = os.environ["MULTICA_FROM_GITHUB_LABEL_ID"]
           prefix = os.environ["MULTICA_ISSUE_PREFIX"]
           event_name = os.environ["EVENT_NAME"]
@@ -86,6 +88,7 @@ jobs:
                       "description": description,
                       "status": "backlog",
                       "priority": "none",
+                      "project_id": project_id,
                       "label_ids": [label_id],
                   },
               )
@@ -123,6 +126,7 @@ jobs:
                       "description": description,
                       "status": "backlog",
                       "priority": "none",
+                      "project_id": project_id,
                       "label_ids": [label_id],
                   },
               )
