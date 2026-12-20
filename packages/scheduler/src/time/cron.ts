@@ -1,20 +1,213 @@
 import { setImmediate } from "node:timers/promises";
 import { CronExpressionParser } from "cron-parser";
 
+const LOOP_LIMIT_ERROR = "Invalid expression, loop limit exceeded";
+const TIME_SPAN_ERROR = "Out of the time span range";
+
 // The library resolves a DST fold or gap from where a sequence starts: one started inside the
 // repeated hour yields its second copy, one started after a skipped time never yields the
 // shifted run. Starting a little earlier and dropping what falls before the window makes a
 // scan of any width agree with one long scan, so minute polling neither runs twice nor skips.
 const DST_LEAD_MS = 3 * 3600000;
+const DAY_MS = 86400000;
+const SUB_HOUR_SCAN_HORIZON_MS = 9 * 366 * DAY_MS;
+
+const offsetFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getOffsetFormatter(timezone: string): Intl.DateTimeFormat {
+  let formatter = offsetFormatters.get(timezone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en", {
+      timeZone: timezone,
+      timeZoneName: "longOffset",
+    });
+    offsetFormatters.set(timezone, formatter);
+  }
+  return formatter;
+}
+
+function offsetMinutes(formatter: Intl.DateTimeFormat, at: number): number {
+  const raw = formatter.formatToParts(at).find((part) => part.type === "timeZoneName")?.value ?? "";
+  if (raw === "GMT" || raw === "UTC") return 0;
+  const match = /^GMT([+-])(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(raw);
+  if (!match) return 0;
+  const sign = match[1] === "-" ? -1 : 1;
+  return sign * (Number(match[2]) * 60 + Number(match[3]) + Number(match[4] ?? 0) / 60);
+}
+
+// cron-parser's addHour() uses `plus({ hours: 1 }).startOf('hour')`. On a sub-hour fall-back
+// transition (e.g. Australia/Lord_Howe 02:00+11:00 -> 01:30+10:30), 01:00+11:00 + 1h lands at
+// 01:30+10:30 and startOf('hour') snaps back to 01:00+11:00, looping until the safety limit.
+function findNextSubHourFallBack(
+  timezone: string,
+  from: number,
+  maxEnd: number,
+): { at: number; shiftMs: number } | null {
+  const formatter = getOffsetFormatter(timezone);
+  let prevTime = from;
+  let prevOffset = offsetMinutes(formatter, prevTime);
+  for (let day = from + DAY_MS; prevTime < maxEnd; day += DAY_MS) {
+    const probe = Math.min(day, maxEnd);
+    const curOffset = offsetMinutes(formatter, probe);
+    const dropMinutes = prevOffset - curOffset;
+    if (dropMinutes > 0 && dropMinutes < 60) {
+      let lo = prevTime;
+      let hi = probe;
+      while (hi - lo > 60000) {
+        const mid = lo + Math.floor((hi - lo) / 120000) * 60000;
+        if (mid <= lo) break;
+        if (offsetMinutes(formatter, mid) < prevOffset) {
+          hi = mid;
+        } else {
+          lo = mid;
+        }
+      }
+      const at = Math.floor(hi / 60000) * 60000;
+      const before = offsetMinutes(formatter, at - 60000);
+      const after = offsetMinutes(formatter, at);
+      if (before - after > 0 && before - after < 60) {
+        return { at, shiftMs: Math.round((before - after) * 60000) };
+      }
+      return { at: hi, shiftMs: Math.round(dropMinutes * 60000) };
+    }
+    prevTime = probe;
+    prevOffset = curOffset;
+    if (probe === maxEnd) break;
+  }
+  return null;
+}
+
+function createCronCursor(expr: string, timezone: string, start: number, end?: number) {
+  const makeSequence = (from: number, capEnd?: number) => {
+    const effectiveEnd =
+      end !== undefined && capEnd !== undefined ? Math.min(end, capEnd) : (capEnd ?? end);
+    return CronExpressionParser.parse(expr, {
+      tz: timezone,
+      currentDate: new Date(from),
+      ...(effectiveEnd !== undefined ? { endDate: new Date(effectiveEnd) } : {}),
+    });
+  };
+
+  let pendingBridge: { at: number; shiftMs: number } | null = null;
+  let cursor = start;
+  const buffered: number[] = [];
+
+  const initFrom = (from: number): ReturnType<typeof CronExpressionParser.parse> => {
+    // Cheap proactive check: if a sub-hour fall-back happens within 48h (covers 2-day
+    // transition windows too), cap cron-parser before the transition so it never burns
+    // 10,000 iterations before failing.
+    const nearby = findNextSubHourFallBack(timezone, from, from + 2 * DAY_MS);
+    if (nearby) {
+      const preCap = nearby.at - 2 * 3600000 - 60000;
+      if (from < preCap && (end === undefined || preCap < end)) {
+        pendingBridge = nearby;
+        return makeSequence(from, preCap);
+      }
+      if (from < nearby.at + nearby.shiftMs) {
+        pendingBridge = nearby;
+        return makeSequence(from, from);
+      }
+    }
+    pendingBridge = null;
+    return makeSequence(from);
+  };
+
+  let sequence = initFrom(start);
+  const { fields } = sequence;
+
+  const bridgeTransition = (transition: { at: number; shiftMs: number }): boolean => {
+    const scanStart = Math.max(
+      Math.floor(cursor / 60000) * 60000 + 60000,
+      transition.at - 2 * 3600000,
+    );
+    const foldEnd = transition.at + transition.shiftMs;
+    const scanEnd = end !== undefined ? Math.min(foldEnd, end) : foldEnd;
+    const dedupeFold = fields.hour.values.length !== 24;
+    for (let m = scanStart; m <= scanEnd; m += 60000) {
+      if (!sequence.includesDate(new Date(m))) continue;
+      if (
+        dedupeFold &&
+        m >= transition.at &&
+        m < foldEnd &&
+        sequence.includesDate(new Date(m - transition.shiftMs))
+      ) {
+        continue;
+      }
+      buffered.push(m);
+    }
+    cursor = scanEnd;
+    if (end !== undefined && foldEnd >= end) {
+      pendingBridge = null;
+      return false;
+    }
+    sequence = initFrom(foldEnd);
+    return true;
+  };
+
+  const shiftBuffered = (): number | null => {
+    const at = buffered.shift();
+    if (at === undefined) return null;
+    cursor = at;
+    return at;
+  };
+
+  const next = (): number | null => {
+    const queued = shiftBuffered();
+    if (queued !== null) return queued;
+    for (;;) {
+      if (pendingBridge && cursor >= pendingBridge.at - 2 * 3600000 - 60000) {
+        const transition = pendingBridge;
+        pendingBridge = null;
+        const canContinue = bridgeTransition(transition);
+        const bridged = shiftBuffered();
+        if (bridged !== null) return bridged;
+        if (!canContinue) return null;
+        continue;
+      }
+      try {
+        const at = sequence.next().getTime();
+        cursor = at;
+        return at;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        if (message === TIME_SPAN_ERROR) {
+          if (pendingBridge) {
+            const transition = pendingBridge;
+            pendingBridge = null;
+            const canContinue = bridgeTransition(transition);
+            const bridged = shiftBuffered();
+            if (bridged !== null) return bridged;
+            if (!canContinue) return null;
+            continue;
+          }
+          return null;
+        }
+        if (message !== LOOP_LIMIT_ERROR) {
+          throw error;
+        }
+        // Fallback when a distant cron target lands directly on a future sub-hour fall-back day.
+        const searchEnd = (end ?? cursor + SUB_HOUR_SCAN_HORIZON_MS) + DAY_MS;
+        const transition = findNextSubHourFallBack(timezone, cursor, searchEnd);
+        if (!transition) {
+          throw error;
+        }
+        const canContinue = bridgeTransition(transition);
+        const bridged = shiftBuffered();
+        if (bridged !== null) return bridged;
+        if (!canContinue) return null;
+      }
+    }
+  };
+
+  return { fields, next };
+}
 
 export function nextCron(expr: string, timezone: string, after: number) {
   // Same lead as the scan below, so the next run shown and woken for is the one that will fire.
-  const sequence = CronExpressionParser.parse(expr, {
-    tz: timezone,
-    currentDate: new Date(after - DST_LEAD_MS),
-  });
+  const cursor = createCronCursor(expr, timezone, after - DST_LEAD_MS);
   for (;;) {
-    const at = sequence.next().getTime();
+    const at = cursor.next();
+    if (at === null) throw new Error(LOOP_LIMIT_ERROR);
     if (at > after) return at;
   }
 }
@@ -32,7 +225,7 @@ export async function latestCron(
   let end = to;
   for (let windows = 0; windows < 64 && end > from; windows++) {
     signal.throwIfAborted();
-    const start = Math.max(from, end - (windows < 2 ? 86400000 : 31 * 86400000));
+    const start = Math.max(from, end - (windows < 2 ? DAY_MS : 31 * DAY_MS));
     const found = await forward(expr, timezone, start, end, signal);
     if (found !== null) return found;
     end = start;
@@ -47,16 +240,13 @@ async function forward(
   to: number,
   signal: AbortSignal,
 ) {
-  const sequence = CronExpressionParser.parse(expr, {
-    tz: timezone,
-    currentDate: new Date(from - DST_LEAD_MS),
-    endDate: new Date(to),
-  });
+  const cursor = createCronCursor(expr, timezone, from - DST_LEAD_MS, to);
   let latest: number | null = null;
-  for (let n = 0; sequence.hasNext(); n++) {
+  for (let n = 0; ; n++) {
     signal.throwIfAborted();
     if (n >= 250000) throw new Error("cron_scan_budget");
-    const at = sequence.next().getTime();
+    const at = cursor.next();
+    if (at === null) break;
     if (at > from) latest = at;
     if (n % 256 === 0) await setImmediate(undefined, { signal });
   }
@@ -73,13 +263,11 @@ const MAX_DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as co
 
 // cron-parser only rejects impossible day/month combinations when a single month is listed;
 // multi-month expressions such as `0 9 31 4,6,9,11 *` parse and later hit its iteration limit.
-function hasReachableCalendarDay(sequence: ReturnType<typeof CronExpressionParser.parse>) {
+function hasReachableCalendarDay(fields: ReturnType<typeof CronExpressionParser.parse>["fields"]) {
   // Restricted day-of-week combines with day-of-month via OR, so every month still matches.
-  if (!sequence.fields.dayOfWeek.isWildcard) return true;
-  const minDay = Math.min(...sequence.fields.dayOfMonth.values.map(Number));
-  return sequence.fields.month.values.some(
-    (month) => (MAX_DAYS_IN_MONTH[Number(month) - 1] ?? 0) >= minDay,
-  );
+  if (!fields.dayOfWeek.isWildcard) return true;
+  const minDay = Math.min(...fields.dayOfMonth.values.map(Number));
+  return fields.month.values.some((month) => (MAX_DAYS_IN_MONTH[Number(month) - 1] ?? 0) >= minDay);
 }
 
 export async function validateCron(
@@ -96,29 +284,31 @@ export async function validateCron(
   } catch {
     throw new CronInputError("invalid_timezone");
   }
-  const sequence = (() => {
+  const cursor = (() => {
     try {
-      return CronExpressionParser.parse(expr, { tz: timezone, currentDate: new Date(now) });
+      return createCronCursor(expr, timezone, now);
     } catch {
       throw new CronInputError("invalid_cron");
     }
   })();
-  if (!hasReachableCalendarDay(sequence)) throw new CronInputError("invalid_cron");
+  if (!hasReachableCalendarDay(cursor.fields)) throw new CronInputError("invalid_cron");
   const first = (() => {
     try {
-      return sequence.next().getTime();
+      const at = cursor.next();
+      if (at === null) throw new CronInputError("invalid_cron");
+      return at;
     } catch {
       throw new CronInputError("invalid_cron");
     }
   })();
   // Intra-hour spacing repeats on every selected day. Crossing hours depends on the selected hours.
-  const minutes = sequence.fields.minute.values;
+  const minutes = cursor.fields.minute.values;
   for (let i = 0; i + 1 < minutes.length; i++) {
     const a = Number(minutes[i]);
     const b = Number(minutes[i + 1]);
     if ((b - a) * 60000 < minimum) throw new CronInputError("cron_too_frequent");
   }
-  const hours = sequence.fields.hour.values;
+  const hours = cursor.fields.hour.values;
   for (let i = 0; i + 1 < hours.length; i++) {
     const gap =
       (Number(hours[i + 1]) - Number(hours[i])) * 60 + Number(minutes[0]) - Number(minutes.at(-1));
@@ -133,9 +323,10 @@ export async function validateCron(
     let previous = first;
     for (let n = 0; n < 300000; n++) {
       signal.throwIfAborted();
-      const next = sequence.next().getTime();
+      const next = cursor.next();
+      if (next === null) break;
       if (next - previous < minimum) throw new CronInputError("cron_too_frequent");
-      if (next - now > 8 * 366 * 86400000) break;
+      if (next - now > 8 * 366 * DAY_MS) break;
       previous = next;
       if (n % 256 === 0) await setImmediate(undefined, { signal });
       if (n === 299999) throw new Error("cron_validation_budget");
@@ -153,32 +344,26 @@ async function validateClockTransitions(
   signal: AbortSignal,
   now: number,
 ) {
-  const formatter = new Intl.DateTimeFormat("en", {
-    timeZone: timezone,
-    timeZoneName: "longOffset",
-  });
+  const formatter = getOffsetFormatter(timezone);
   const offset = (at: number) =>
     formatter.formatToParts(at).find((part) => part.type === "timeZoneName")?.value;
-  const end = now + 8 * 366 * 86400000;
+  const end = now + 8 * 366 * DAY_MS;
   let previousOffset = offset(now),
     previousDay = now,
     occurrences = 0;
   // Inspect only occupied windows around actual offset changes; sparse hours/dates stay valid.
-  for (let day = now + 86400000, n = 0; day <= end; day += 86400000, n++) {
+  for (let day = now + DAY_MS, n = 0; day <= end; day += DAY_MS, n++) {
     signal.throwIfAborted();
     if (n % 64 === 0) await setImmediate(undefined, { signal });
     const currentOffset = offset(day);
     if (currentOffset !== previousOffset) {
-      const sequence = CronExpressionParser.parse(expr, {
-        tz: timezone,
-        currentDate: new Date(previousDay - 86400000),
-        endDate: new Date(day + 86400000),
-      });
+      const cursor = createCronCursor(expr, timezone, previousDay - DAY_MS, day + DAY_MS);
       let previous: number | null = null;
-      while (sequence.hasNext()) {
+      for (;;) {
         signal.throwIfAborted();
         if (++occurrences > 300000) throw new Error("cron_validation_budget");
-        const at = sequence.next().getTime();
+        const at = cursor.next();
+        if (at === null) break;
         if (previous !== null && at - previous < minimum)
           throw new CronInputError("cron_too_frequent");
         previous = at;
