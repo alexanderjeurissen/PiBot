@@ -131,6 +131,21 @@ describe("validateCron", () => {
     }
     expect(foldTicks).toEqual([Date.parse("2027-04-03T14:45:00.000Z")]);
 
+    // A poll window ending before the transition bridge (e.g. the day before Lord Howe fall-back)
+    // must still detect due runs instead of collapsing into an empty sequence.
+    const dayBeforeFrom = Date.parse("2027-04-02T21:59:00.000Z"); // 2027-04-03 08:59+11:00
+    const dayBeforeDue = dayBeforeFrom + 60_000; // 2027-04-03 09:00+11:00
+    expect(nextCron("0 9 * * *", "Australia/Lord_Howe", dayBeforeFrom)).toBe(dayBeforeDue);
+    expect(
+      await latestCron(
+        "0 9 * * *",
+        "Australia/Lord_Howe",
+        dayBeforeFrom,
+        dayBeforeDue,
+        AbortSignal.timeout(5_000),
+      ),
+    ).toBe(dayBeforeDue);
+
     // Hourly and every-15-minute crons continue across the 30-minute fall-back without error.
     expect(
       nextCron("0 * * * *", "Australia/Lord_Howe", Date.parse("2027-04-03T14:00:00.000Z")),

@@ -99,7 +99,11 @@ function createCronCursor(expr: string, timezone: string, start: number, end?: n
     const nearby = findNextSubHourFallBack(timezone, from, from + 2 * DAY_MS);
     if (nearby) {
       const preCap = nearby.at - 2 * 3600000 - 60000;
-      if (from < preCap && (end === undefined || preCap < end)) {
+      if (end !== undefined && end <= preCap) {
+        pendingBridge = null;
+        return makeSequence(from);
+      }
+      if (from < preCap) {
         pendingBridge = nearby;
         return makeSequence(from, preCap);
       }
