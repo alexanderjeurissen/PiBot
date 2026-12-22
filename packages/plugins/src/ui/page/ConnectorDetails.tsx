@@ -546,6 +546,7 @@ export function ConnectorDetails({
       networkDomains?: string[];
       access?: ConnectorAccess;
       confirmationMode?: Connector["confirmationMode"];
+      identity?: Connector["identity"];
       tools?: { tool: string; enabled: boolean; readOnly: boolean }[];
     },
     resolveAccess?: (peer: Peer, signal: AbortSignal) => Promise<ConnectorAccess>,
@@ -1467,7 +1468,9 @@ export function ConnectorDetails({
                         </SettingsLine>
                       ) : undefined
                     }
+                    canEditIdentity={detail.value?.canEditIdentity === true}
                     saveMode={(confirmationMode) => void update({ confirmationMode })}
+                    saveIdentity={(identity) => void update({ identity })}
                     save={(patch) => void update({ tools: [patch] })}
                   />
                 )}

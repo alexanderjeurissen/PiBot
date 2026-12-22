@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { IdSchema } from "../core/ids.ts";
-import { ConnectorConfirmationModeSchema, ConnectorStartupWaitSchema } from "./connectors.ts";
+import {
+  ConnectorConfirmationModeSchema,
+  ConnectorIdentitySchema,
+  ConnectorStartupWaitSchema,
+} from "./connectors.ts";
 import { DraftBindingSchema } from "./drafts.ts";
 import { ConnectorAllowedSiteSchema } from "./network.ts";
 
@@ -78,6 +82,7 @@ export const ConnectorUpdateSchema = z
       .optional(),
     access: ConnectorAccessSchema.optional(),
     confirmationMode: ConnectorConfirmationModeSchema.optional(),
+    identity: ConnectorIdentitySchema.optional(),
     startupTimeoutSec: ConnectorStartupWaitSchema.nullable().optional(),
     networkDomains: z
       .array(ConnectorAllowedSiteSchema)
@@ -91,7 +96,8 @@ export const ConnectorUpdateSchema = z
       value.networkDomains !== undefined ||
       value.startupTimeoutSec !== undefined ||
       value.access !== undefined ||
-      value.confirmationMode !== undefined,
+      value.confirmationMode !== undefined ||
+      value.identity !== undefined,
   )
   .refine(
     (value) =>

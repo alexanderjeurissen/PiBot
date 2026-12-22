@@ -401,6 +401,7 @@ export const ConnectorMethods = {
         .optional(),
       networkMode: z.enum(["sandbox", "unisolated", "remote", "none"]).optional(),
       canEditNetworkDomains: z.boolean().optional(),
+      canEditIdentity: z.boolean().optional(),
       canUpdateFromSource: z.boolean().optional(),
       sharedSecretNames: z
         .array(z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/))

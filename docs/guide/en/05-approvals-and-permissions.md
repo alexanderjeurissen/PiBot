@@ -119,8 +119,8 @@ Turn on **Auto-approve mode** from "⋯" at the top right of a chat. Actions tha
 ![Turn on auto-approve mode](../images/en/yolo.png)
 
 - It only affects this conversation: a new topic starts with it off, and other conversations and routines are not affected.
-- **Allowed without asking**: running ordinary commands, reading and writing files, visiting sites and submitting forms, first-use search prompts, operating the computer, sending things out, logging in with a single saved account.
-- **Still asks or refuses**: paid image and video generation, commands that publish or push, local Docker commands, security setting changes proposed by Pi, permissions set to Never, privilege escalation (such as sudo), dangerous operations, writes outside working folders, apps that can't be operated, unauthorized local network and loopback addresses, protected skill and data folders, read-only reference folders.
+- **Allowed without asking**: running ordinary commands, reading and writing files, visiting sites and submitting forms, first-use search prompts, operating the computer, sending or writing through connections set to a dedicated Bot account, logging in with a single saved account.
+- **Still asks or refuses**: sending or writing as your own account (the default for all connections unless you switch a custom MCP connection to a dedicated Bot account), paid image and video generation, commands that publish or push, local Docker commands, security setting changes proposed by Pi, permissions set to Never, privilege escalation (such as sudo), dangerous operations, writes outside working folders, apps that can't be operated, unauthorized local network and loopback addresses, protected skill and data folders, read-only reference folders.
 - Actions allowed by auto-approve appear in the activity records. Turning it off restores the usual permission rules. Where there is a sandbox, commands still run inside it.
 - When Pi hands out work, **Auto-approve this task** (ticked by default) does the same in the receiving Bot's task topic; see [2 · Bots and roles](02-bots-and-roles.md#let-pi-manage-bots-and-assign-work).
 

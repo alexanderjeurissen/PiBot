@@ -20,6 +20,7 @@ type ToolPage = ReturnType<typeof useConnectorPage<ConnectorTool>>;
 type ToolPatch = { tool: string; enabled: boolean; readOnly: boolean };
 const SHOWN = 6;
 const MODES = ["read_write", "always_ask", "read_only"] as const;
+const IDENTITIES = ["user", "bot"] as const;
 
 interface DirectGrantItem {
   id: string;
@@ -49,16 +50,20 @@ export function ToolsTab({
   connector,
   product,
   disabled,
+  canEditIdentity,
   note,
   saveMode,
+  saveIdentity,
   save,
 }: {
   tools: ToolPage;
   connector: Connector;
   product: string;
   disabled: boolean;
+  canEditIdentity?: boolean;
   note?: ReactNode;
   saveMode(mode: Connector["confirmationMode"]): void;
+  saveIdentity?(identity: Connector["identity"]): void;
   save(patch: ToolPatch): void;
 }) {
   const { t, language } = useSettings();
@@ -239,6 +244,39 @@ export function ToolsTab({
           })}
         </div>
       </SettingsSection>
+      {canEditIdentity && saveIdentity && (
+        <SettingsSection title={t("connections.drawer.identity")}>
+          <div
+            className={styles.confirmOptions}
+            role="radiogroup"
+            aria-label={t("connections.drawer.identity")}
+          >
+            {IDENTITIES.map((option) => {
+              const selected = connector.identity === option;
+              return (
+                <label
+                  key={option}
+                  className={styles.confirmOption}
+                  data-selected={selected || undefined}
+                >
+                  <input
+                    type="radio"
+                    name={`identity-${connector.id}`}
+                    value={option}
+                    disabled={disabled}
+                    checked={selected}
+                    onChange={() => saveIdentity(option)}
+                  />
+                  <span className={styles.confirmOptionText}>
+                    <strong>{t(`connections.drawer.identity.${option}`)}</strong>
+                    <small>{t(`connections.drawer.identity.${option}Note`)}</small>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </SettingsSection>
+      )}
       {note}
       <SettingsSection title={t("connections.drawer.canDoCount", { count: items.length })}>
         {shownItems.map(renderToolRow)}

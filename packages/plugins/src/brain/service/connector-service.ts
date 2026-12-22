@@ -566,6 +566,7 @@ export class ConnectorService {
               ...(!websites.remote.allowed && { blockedRemoteSite: websites.remote.site }),
             }
           : {}),
+      canEditIdentity: installation?.sourceKind !== "builtin",
       canUpdateFromSource: Boolean(
         this.deps.plugins.origin(connector.pluginInstallationId) &&
           this.deps.importHost &&
@@ -583,6 +584,11 @@ export class ConnectorService {
   updateConnector(input: z.output<typeof ConnectorUpdateSchema>) {
     const connector = this.deps.connectors.get(input.id);
     const installation = connector && this.deps.plugins.get(connector.pluginInstallationId);
+    if (input.identity !== undefined && installation?.sourceKind === "builtin")
+      throw new RpcError(
+        RpcErrorCodes.invalidParams,
+        "Builtin connector identity cannot be changed",
+      );
     if (
       installation?.sourceKind === "builtin" &&
       input.tools?.some(

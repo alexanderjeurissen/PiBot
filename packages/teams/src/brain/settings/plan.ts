@@ -435,6 +435,8 @@ function paramsFor(
     }
     case "connection": {
       const { revision } = data as MethodResults["connectors.update"];
+      // Account identity is a direct human-only boundary; Bots may never propose switching it.
+      requireValue(!Object.hasOwn(patch, "identity"));
       if (Object.hasOwn(patch, "tools"))
         requireValue(
           Array.isArray(patch.tools) &&

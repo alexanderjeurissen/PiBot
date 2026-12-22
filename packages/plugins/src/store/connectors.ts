@@ -447,6 +447,7 @@ export class ConnectorsRepo {
         if (
           !patch.tools &&
           !patch.confirmationMode &&
+          !patch.identity &&
           patch.networkDomains === undefined &&
           patch.startupTimeoutSec === undefined
         )
@@ -454,9 +455,15 @@ export class ConnectorsRepo {
       }
       this.db
         .prepare(
-          "UPDATE connectors SET revision=revision+1,catalog_version=?,confirmation_mode=COALESCE(?,confirmation_mode),updated_at=? WHERE id=?",
+          "UPDATE connectors SET revision=revision+1,catalog_version=?,confirmation_mode=COALESCE(?,confirmation_mode),identity=COALESCE(?,identity),updated_at=? WHERE id=?",
         )
-        .run(nextCatalog, patch.confirmationMode ?? null, new Date().toISOString(), current.id);
+        .run(
+          nextCatalog,
+          patch.confirmationMode ?? null,
+          patch.identity ?? null,
+          new Date().toISOString(),
+          current.id,
+        );
       const revision = this.get(current.id)?.revision ?? current.revision + 1;
       if (patch.startupTimeoutSec !== undefined)
         this.audit.append({
@@ -473,7 +480,8 @@ export class ConnectorsRepo {
         patch.startupTimeoutSec === undefined ||
         patch.networkDomains !== undefined ||
         patch.tools ||
-        patch.confirmationMode
+        patch.confirmationMode ||
+        patch.identity
       )
         this.audit.append({
           botId: IdSchema.parse(actorBotId),
@@ -495,6 +503,7 @@ export class ConnectorsRepo {
             ...(patch.confirmationMode
               ? { reasonCode: `confirmation_${patch.confirmationMode}` }
               : {}),
+            ...(patch.identity ? { reasonCode: `identity_${patch.identity}` } : {}),
           },
         });
       return this.get(current.id) as Connector;
