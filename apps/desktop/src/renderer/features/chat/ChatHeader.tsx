@@ -1,6 +1,13 @@
 import type { Bot } from "@pibot/protocol";
 import { BotAvatar, hostPlatform, useT } from "@pibot/renderer-kit";
-import { Button, formatShortcut, Icon, OneLineText, shortcutAriaKeys } from "@pibot/ui";
+import {
+  Button,
+  formatShortcut,
+  Icon,
+  isShortcutKey,
+  OneLineText,
+  shortcutAriaKeys,
+} from "@pibot/ui";
 import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Overlay } from "../workspace/Overlay.tsx";
 import styles from "./chat.module.css";
@@ -71,7 +78,7 @@ export function ChatHeader({
     if (platform === "darwin" ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)
       return;
     if (document.querySelector("dialog[open]") || header.current?.closest("[inert]")) return;
-    if (event.code === "KeyL" && !event.shiftKey) {
+    if (isShortcutKey(event, "l") && !event.shiftKey) {
       const input = header.current
         ?.closest("main")
         ?.querySelector<HTMLTextAreaElement>("[data-chat-composer-input]");
@@ -79,14 +86,14 @@ export function ChatHeader({
       event.preventDefault();
       input.focus();
     } else if (
-      event.code === "KeyO" &&
+      isShortcutKey(event, "o") &&
       event.shiftKey &&
       !(profileDisabled ?? !bot) &&
       !newTopicDisabled
     ) {
       event.preventDefault();
       onNewTopic();
-    } else if (event.code === "KeyJ" && !event.shiftKey) {
+    } else if (isShortcutKey(event, "j") && !event.shiftKey) {
       const cards = header.current
         ?.closest("main")
         ?.querySelectorAll<HTMLElement>("[data-chat-awaiting]");
@@ -99,7 +106,7 @@ export function ChatHeader({
         block: "center",
         behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
       });
-    } else if (event.code === "Slash" && !event.shiftKey) {
+    } else if (isShortcutKey(event, "/") && !event.shiftKey) {
       event.preventDefault();
       setShowShortcuts(true);
     }
