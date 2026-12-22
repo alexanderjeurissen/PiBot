@@ -5,6 +5,7 @@ import {
   formatShortcut,
   Icon,
   isShortcutKey,
+  isSlashShortcut,
   OneLineText,
   shortcutAriaKeys,
 } from "@pibot/ui";
@@ -106,7 +107,7 @@ export function ChatHeader({
         block: "center",
         behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
       });
-    } else if (isShortcutKey(event, "/") && !event.shiftKey) {
+    } else if (isSlashShortcut(event)) {
       event.preventDefault();
       setShowShortcuts(true);
     }
