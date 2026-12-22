@@ -53,6 +53,11 @@ export async function createConnectorOAuthProvider(
       throw new ConnectorAuthenticationError();
     }
   }
+  if (!interactive && !state.tokens?.access_token && !state.tokens?.refresh_token) {
+    // Non-interactive enable/reconnect must not perform OAuth discovery or dynamic client
+    // registration when no stored tokens exist; surface auth_required immediately instead.
+    throw new ConnectorAuthenticationError();
+  }
   if (interactive && (interactive.fresh || state.redirectUrl !== interactive.redirectUrl)) {
     // Dynamic registration is bound to its redirect URI; a fresh random port or an explicit
     // re-authorization consent flow must start without reusing cached tokens.
@@ -65,16 +70,17 @@ export async function createConnectorOAuthProvider(
   // Interactive authorization (including fresh re-authorization while already signed in) keeps
   // intermediate discovery, dynamic client registration and PKCE verifier in memory until new
   // tokens are issued, so cancelling or declining never clobbers a working saved login.
+  // Non-interactive flows never persist tokenless intermediate state.
   const persistIntermediate = async () => {
-    if (!interactive) await save();
+    if (!interactive && state.tokens?.access_token) await save();
   };
+  const redirectUrl =
+    interactive?.redirectUrl ?? state.redirectUrl ?? "http://127.0.0.1/oauth/callback";
   return {
-    redirectUrl: interactive?.redirectUrl ?? state.redirectUrl,
+    redirectUrl,
     clientMetadata: {
       client_name: "Pi Bot",
-      redirect_uris: [
-        interactive?.redirectUrl ?? state.redirectUrl ?? "http://127.0.0.1/oauth/callback",
-      ],
+      redirect_uris: [redirectUrl],
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: "none",
@@ -94,8 +100,9 @@ export async function createConnectorOAuthProvider(
       await save();
     },
     async saveCodeVerifier(verifier) {
+      if (!interactive) throw new ConnectorAuthenticationError();
       state.verifier = verifier;
-      state.redirectUrl = interactive?.redirectUrl ?? state.redirectUrl;
+      state.redirectUrl = interactive.redirectUrl;
       await persistIntermediate();
     },
     codeVerifier() {

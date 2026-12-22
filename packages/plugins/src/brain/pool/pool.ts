@@ -177,16 +177,16 @@ export class ConnectorPool {
         // If the sole caller aborted during open, schedule reaping so the opened server still drains.
         this.scheduleIdleReap();
       },
-      () => {
+      (error) => {
         clearTimeout(timer);
-        this.recover(target.connectorId, entry);
+        this.recover(target.connectorId, entry, error);
       },
     );
     return entry;
   }
 
-  private recover(id: string, entry: Entry): void {
-    void this.beginDrain(id, entry).catch(() => {
+  private recover(id: string, entry: Entry, reason?: unknown): void {
+    void this.beginDrain(id, entry, reason).catch(() => {
       // Admission reports failed cleanup; keep ownership so explicit stop can retry it.
       entry.drainFailed = true;
     });
@@ -272,7 +272,7 @@ export class ConnectorPool {
     return entry ? this.beginDrain(connectorId, entry) : Promise.resolve();
   }
 
-  private beginDrain(connectorId: string, entry: Entry): Promise<void> {
+  private beginDrain(connectorId: string, entry: Entry, reason?: unknown): Promise<void> {
     if (entry.draining) return this.awaitDrain(entry);
     // Revoke admission before the first await. A failing/slow close must keep this tombstone.
     entry.stopping = true;
@@ -284,7 +284,10 @@ export class ConnectorPool {
       entry.drainFailed = true;
       throw new RpcError(RpcErrorCodes.connectorUnavailable, "Connector drain failed");
     });
-    entry.controller.abort(new DOMException("Connector stopped", "AbortError"));
+    // Preserve the original open failure reason so waiters do not see a generic AbortError.
+    entry.controller.abort(
+      reason !== undefined ? reason : new DOMException("Connector stopped", "AbortError"),
+    );
     return this.awaitDrain(entry);
   }
 
