@@ -61,6 +61,32 @@ it("sends Bedrock tool schemas without root anyOf, oneOf or allOf", async () => 
   expect(parameters.anyOf).toHaveLength(2);
 });
 
+it("gives a schema that was only a root combinator an empty object root", () => {
+  const oneOf = [
+    { type: "object", properties: { mode: { const: "recent" } }, required: ["mode"] },
+    { type: "object", properties: { mode: { const: "search" } }, required: ["mode"] },
+  ];
+  const payload = {
+    modelId: "m",
+    toolConfig: {
+      tools: [{ toolSpec: { name: "read_messages", inputSchema: { json: { oneOf } } } }],
+    },
+  };
+  expect(withoutRootSchemaCombinators(payload)).toEqual({
+    modelId: "m",
+    toolConfig: {
+      tools: [
+        {
+          toolSpec: {
+            name: "read_messages",
+            inputSchema: { json: { type: "object", properties: {} } },
+          },
+        },
+      ],
+    },
+  });
+});
+
 it("leaves payloads without root combinators untouched", () => {
   const payload = {
     modelId: "m",

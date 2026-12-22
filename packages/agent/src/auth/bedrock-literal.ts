@@ -8,8 +8,10 @@ const isJson = (value: unknown): value is Json =>
 
 /**
  * Claude on Bedrock rejects a tool whose input schema has anyOf, oneOf or allOf at the root with
- * a 400, and the Converse adapter sends edit_file's and memory_update's unchanged (the Anthropic
- * Messages adapter drops them). Arguments are still validated against the full schema.
+ * a 400, and pi-ai's Converse adapter sends tool schemas unchanged (its Anthropic Messages adapter
+ * drops them). Bedrock also requires the root to be `type: "object"`, so a schema that was only a
+ * root combinator, such as a discriminated union, gets `type: "object"` and `properties: {}`
+ * instead of becoming `{}`. Arguments are still validated against the full schema.
  */
 export function withoutRootSchemaCombinators(payload: unknown): unknown {
   if (!isJson(payload) || !isJson(payload.toolConfig) || !Array.isArray(payload.toolConfig.tools))
@@ -24,7 +26,13 @@ export function withoutRootSchemaCombinators(payload: unknown): unknown {
         if (!input || !isJson(input.json)) return tool;
         const { anyOf, oneOf, allOf, ...json } = input.json;
         if (anyOf === undefined && oneOf === undefined && allOf === undefined) return tool;
-        return { ...(tool as Json), toolSpec: { ...spec, inputSchema: { ...input, json } } };
+        return {
+          ...(tool as Json),
+          toolSpec: {
+            ...spec,
+            inputSchema: { ...input, json: { type: "object", properties: {}, ...json } },
+          },
+        };
       }),
     },
   };
