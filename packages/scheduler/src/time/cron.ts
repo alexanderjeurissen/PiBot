@@ -8,9 +8,17 @@ const TIME_SPAN_ERROR = "Out of the time span range";
 // repeated hour yields its second copy, one started after a skipped time never yields the
 // shifted run. Starting a little earlier and dropping what falls before the window makes a
 // scan of any width agree with one long scan, so minute polling neither runs twice nor skips.
+// Must remain >= the largest IANA fall-back shift (currently 2h in Antarctica/Troll).
 const DST_LEAD_MS = 3 * 3600000;
+const BRIDGE_LEAD_MS = 2 * 3600000;
 const DAY_MS = 86400000;
 const SUB_HOUR_SCAN_HORIZON_MS = 9 * 366 * DAY_MS;
+
+// cron-parser only deduplicates standard 60-minute fall-back transitions: sub-hour drops
+// (<60m, e.g. Australia/Lord_Howe) hit its addHour() loop limit, while >60m drops (e.g.
+// Antarctica/Troll 120m) skip dstEnd tracking and emit repeated local times twice.
+const needsBridge = (dropMinutes: number) => dropMinutes > 0 && dropMinutes !== 60;
+const causesLoopLimit = (dropMinutes: number) => dropMinutes > 0 && dropMinutes < 60;
 
 const offsetFormatters = new Map<string, Intl.DateTimeFormat>();
 
@@ -35,13 +43,11 @@ function offsetMinutes(formatter: Intl.DateTimeFormat, at: number): number {
   return sign * (Number(match[2]) * 60 + Number(match[3]) + Number(match[4] ?? 0) / 60);
 }
 
-// cron-parser's addHour() uses `plus({ hours: 1 }).startOf('hour')`. On a sub-hour fall-back
-// transition (e.g. Australia/Lord_Howe 02:00+11:00 -> 01:30+10:30), 01:00+11:00 + 1h lands at
-// 01:30+10:30 and startOf('hour') snaps back to 01:00+11:00, looping until the safety limit.
-function findNextSubHourFallBack(
+function findNextFallBack(
   timezone: string,
   from: number,
   maxEnd: number,
+  accept: (dropMinutes: number) => boolean,
 ): { at: number; shiftMs: number } | null {
   const formatter = getOffsetFormatter(timezone);
   let prevTime = from;
@@ -49,8 +55,7 @@ function findNextSubHourFallBack(
   for (let day = from + DAY_MS; prevTime < maxEnd; day += DAY_MS) {
     const probe = Math.min(day, maxEnd);
     const curOffset = offsetMinutes(formatter, probe);
-    const dropMinutes = prevOffset - curOffset;
-    if (dropMinutes > 0 && dropMinutes < 60) {
+    if (prevOffset - curOffset > 0) {
       let lo = prevTime;
       let hi = probe;
       while (hi - lo > 60000) {
@@ -65,10 +70,10 @@ function findNextSubHourFallBack(
       const at = Math.floor(hi / 60000) * 60000;
       const before = offsetMinutes(formatter, at - 60000);
       const after = offsetMinutes(formatter, at);
-      if (before - after > 0 && before - after < 60) {
-        return { at, shiftMs: Math.round((before - after) * 60000) };
+      const drop = before - after;
+      if (accept(drop)) {
+        return { at, shiftMs: Math.round(drop * 60000) };
       }
-      return { at: hi, shiftMs: Math.round(dropMinutes * 60000) };
     }
     prevTime = probe;
     prevOffset = curOffset;
@@ -93,12 +98,13 @@ function createCronCursor(expr: string, timezone: string, start: number, end?: n
   const buffered: number[] = [];
 
   const initFrom = (from: number): ReturnType<typeof CronExpressionParser.parse> => {
-    // Cheap proactive check: if a sub-hour fall-back happens within 48h (covers 2-day
-    // transition windows too), cap cron-parser before the transition so it never burns
-    // 10,000 iterations before failing.
-    const nearby = findNextSubHourFallBack(timezone, from, from + 2 * DAY_MS);
+    // Cheap proactive check: look at least 48h ahead (and across the bounded window when `end` is
+    // provided, e.g. latestCron's 31-day chunks) so non-60-minute fall-backs are bridged before
+    // cron-parser either hits its loop limit (<60m) or emits duplicate fold occurrences (>60m).
+    const horizon = end !== undefined ? Math.max(from + 2 * DAY_MS, end) : from + 2 * DAY_MS;
+    const nearby = findNextFallBack(timezone, from, horizon, needsBridge);
     if (nearby) {
-      const preCap = nearby.at - 2 * 3600000 - 60000;
+      const preCap = nearby.at - BRIDGE_LEAD_MS - 60000;
       if (end !== undefined && end <= preCap) {
         pendingBridge = null;
         return makeSequence(from);
@@ -122,7 +128,7 @@ function createCronCursor(expr: string, timezone: string, start: number, end?: n
   const bridgeTransition = (transition: { at: number; shiftMs: number }): boolean => {
     const scanStart = Math.max(
       Math.floor(cursor / 60000) * 60000 + 60000,
-      transition.at - 2 * 3600000,
+      transition.at - BRIDGE_LEAD_MS,
     );
     const foldEnd = transition.at + transition.shiftMs;
     const scanEnd = end !== undefined ? Math.min(foldEnd, end) : foldEnd;
@@ -159,7 +165,7 @@ function createCronCursor(expr: string, timezone: string, start: number, end?: n
     const queued = shiftBuffered();
     if (queued !== null) return queued;
     for (;;) {
-      if (pendingBridge && cursor >= pendingBridge.at - 2 * 3600000 - 60000) {
+      if (pendingBridge && cursor >= pendingBridge.at - BRIDGE_LEAD_MS - 60000) {
         const transition = pendingBridge;
         pendingBridge = null;
         const canContinue = bridgeTransition(transition);
@@ -190,8 +196,10 @@ function createCronCursor(expr: string, timezone: string, start: number, end?: n
           throw error;
         }
         // Fallback when a distant cron target lands directly on a future sub-hour fall-back day.
+        // Only sub-hour fall-backs (<60m) exhaust cron-parser's LOOP_LIMIT; keep this filter
+        // narrow so an impossible expression can never loop on a >60m transition.
         const searchEnd = (end ?? cursor + SUB_HOUR_SCAN_HORIZON_MS) + DAY_MS;
-        const transition = findNextSubHourFallBack(timezone, cursor, searchEnd);
+        const transition = findNextFallBack(timezone, cursor, searchEnd, causesLoopLimit);
         if (!transition) {
           throw error;
         }

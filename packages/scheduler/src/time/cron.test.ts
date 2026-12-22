@@ -187,4 +187,131 @@ describe("validateCron", () => {
       expect(ticks).toEqual([Date.parse(expectedIso)]);
     }
   });
+
+  it("handles Antarctica/Troll 2-hour DST fall-back and spring-forward transitions (#82)", async () => {
+    const zone = "Antarctica/Troll";
+
+    // Repro: at 2026-10-25T00:00Z (02:00+02:00), Troll falls back 2 hours at 01:00Z
+    // (03:00+02:00 -> 01:00+00:00). Daily 02:00 must not fire a second time at 02:00Z.
+    const t = Date.parse("2026-10-25T00:00:00.000Z");
+    const nextDay02 = Date.parse("2026-10-26T02:00:00.000Z");
+    expect(nextCron("0 2 * * *", zone, t)).toBe(nextDay02);
+    expect(await latestCron("0 2 * * *", zone, t, t + 7_200_000, AbortSignal.timeout(5_000))).toBe(
+      null,
+    );
+
+    // Every point inside the fold still predicts the next day for daily 02:00.
+    for (const iso of [
+      "2026-10-25T00:00:00.000Z",
+      "2026-10-25T00:30:00.000Z",
+      "2026-10-25T01:00:00.000Z",
+      "2026-10-25T01:59:00.000Z",
+      "2026-10-25T02:00:00.000Z",
+    ]) {
+      expect(nextCron("0 2 * * *", zone, Date.parse(iso))).toBe(nextDay02);
+    }
+
+    // Daily crons around the 2-hour fall-back fire once under minute polling, [lastScheduledAt, now]
+    // polling, and single-scan windows.
+    const fallStart = Date.parse("2026-10-24T22:00:00.000Z");
+    const fallEnd = Date.parse("2026-10-25T04:00:00.000Z");
+    for (const [expr, expectedIso] of [
+      ["0 1 * * *", "2026-10-24T23:00:00.000Z"],
+      ["30 1 * * *", "2026-10-24T23:30:00.000Z"],
+      ["0 2 * * *", "2026-10-25T00:00:00.000Z"],
+      ["0 3 * * *", "2026-10-25T03:00:00.000Z"],
+    ] as const) {
+      const expected = Date.parse(expectedIso);
+      expect(await latestCron(expr, zone, fallStart, fallEnd, AbortSignal.timeout(5_000))).toBe(
+        expected,
+      );
+      const minuteTicks: number[] = [];
+      const scheduleTicks: number[] = [];
+      let lastScheduledAt = fallStart;
+      for (let cur = fallStart; cur < fallEnd; cur += 60_000) {
+        const hit = await latestCron(expr, zone, cur, cur + 60_000, AbortSignal.timeout(5_000));
+        if (hit !== null) minuteTicks.push(hit);
+        const schedHit = await latestCron(
+          expr,
+          zone,
+          lastScheduledAt,
+          cur + 60_000,
+          AbortSignal.timeout(5_000),
+        );
+        if (schedHit !== null) {
+          scheduleTicks.push(schedHit);
+          lastScheduledAt = schedHit;
+        }
+      }
+      expect(minuteTicks).toEqual([expected]);
+      expect(scheduleTicks).toEqual([expected]);
+    }
+
+    // Hourly and half-hourly crons keep firing every real hour / 30 minutes across the 2-hour fold.
+    const hourlyHits: number[] = [];
+    for (let cur = fallStart; cur < fallEnd; cur += 60_000) {
+      const hit = await latestCron(
+        "0 * * * *",
+        zone,
+        cur,
+        cur + 60_000,
+        AbortSignal.timeout(5_000),
+      );
+      if (hit !== null) hourlyHits.push(hit);
+    }
+    expect(hourlyHits).toEqual([
+      Date.parse("2026-10-24T23:00:00.000Z"),
+      Date.parse("2026-10-25T00:00:00.000Z"),
+      Date.parse("2026-10-25T01:00:00.000Z"),
+      Date.parse("2026-10-25T02:00:00.000Z"),
+      Date.parse("2026-10-25T03:00:00.000Z"),
+      Date.parse("2026-10-25T04:00:00.000Z"),
+    ]);
+    expect(nextCron("*/30 * * * *", zone, Date.parse("2026-10-25T00:00:00.000Z"))).toBe(
+      Date.parse("2026-10-25T00:30:00.000Z"),
+    );
+    expect(nextCron("*/30 * * * *", zone, Date.parse("2026-10-25T01:00:00.000Z"))).toBe(
+      Date.parse("2026-10-25T01:30:00.000Z"),
+    );
+
+    // Wide catch-up scan across the month agrees with minute polling (returns 00:00Z, not 02:00Z).
+    expect(
+      await latestCron(
+        "0 2 25 10 *",
+        zone,
+        Date.parse("2026-10-01T00:00:00.000Z"),
+        Date.parse("2026-11-30T00:00:00.000Z"),
+        AbortSignal.timeout(5_000),
+      ),
+    ).toBe(Date.parse("2026-10-25T00:00:00.000Z"));
+
+    // Validation accepts hourly, half-hourly, and daily 02:00 ahead of the Troll transition.
+    const beforeFall = Date.parse("2026-10-20T00:00:00.000Z");
+    for (const expr of ["0 * * * *", "*/30 * * * *", "0 2 * * *"]) {
+      await expect(
+        validateCron(expr, zone, FIVE_MINUTES, AbortSignal.timeout(5_000), beforeFall),
+      ).resolves.toBeTypeOf("number");
+    }
+
+    // Spring-forward 2-hour jump (2027-03-28 01:00+00:00 -> 03:00+02:00): single-scan and minute
+    // polling agree and fire once for skipped local times.
+    const springStart = Date.parse("2027-03-28T00:30:00.000Z");
+    const springEnd = Date.parse("2027-03-28T02:00:00.000Z");
+    for (const expr of ["0 1 * * *", "30 1 * * *", "0 2 * * *"]) {
+      const single = await latestCron(
+        expr,
+        zone,
+        springStart,
+        springEnd,
+        AbortSignal.timeout(5_000),
+      );
+      const ticks: number[] = [];
+      for (let cur = springStart; cur < springEnd; cur += 60_000) {
+        const hit = await latestCron(expr, zone, cur, cur + 60_000, AbortSignal.timeout(5_000));
+        if (hit !== null) ticks.push(hit);
+      }
+      expect(single).not.toBeNull();
+      expect(ticks).toEqual([single]);
+    }
+  });
 });
