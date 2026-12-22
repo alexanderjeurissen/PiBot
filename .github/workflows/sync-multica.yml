@@ -1,0 +1,153 @@
+name: Sync GitHub Issues & PRs to Multica
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+# Read-only metadata only; never checks out PR code.
+permissions: {}
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      MULTICA_API_URL: https://multica.pibot.space
+      MULTICA_WORKSPACE_ID: 3638c25a-f012-43d5-a5ca-b4b4ac657297
+      MULTICA_PROJECT_ID: c26c989d-8dd1-4e68-a7be-6ee43b67b50b
+      MULTICA_FROM_GITHUB_LABEL_ID: 15b12fd6-c5d7-45a4-8ccb-5263bd39d91a
+      MULTICA_ISSUE_PREFIX: PIBOT
+      MULTICA_TOKEN: ${{ secrets.MULTICA_TOKEN }}
+    steps:
+      - name: Sync to Multica Backlog
+        run: |
+          python3 - << 'PY'
+          import json
+          import os
+          import re
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          token = os.environ.get("MULTICA_TOKEN", "").strip()
+          if not token:
+              print("MULTICA_TOKEN secret is not configured; skipping sync.")
+              sys.exit(0)
+
+          api_url = os.environ["MULTICA_API_URL"].rstrip("/")
+          workspace_id = os.environ["MULTICA_WORKSPACE_ID"]
+          project_id = os.environ.get("MULTICA_PROJECT_ID", "").strip() or None
+          label_id = os.environ["MULTICA_FROM_GITHUB_LABEL_ID"]
+          prefix = os.environ["MULTICA_ISSUE_PREFIX"]
+          event_name = os.environ["GITHUB_EVENT_NAME"]
+          event_path = os.environ["GITHUB_EVENT_PATH"]
+
+          with open(event_path, "r", encoding="utf-8") as f:
+              event = json.load(f)
+
+          def api_post(path: str, payload: dict):
+              data = json.dumps(payload).encode("utf-8")
+              req = urllib.request.Request(
+                  f"{api_url}{path}",
+                  data=data,
+                  method="POST",
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "X-Workspace-ID": workspace_id,
+                      "Content-Type": "application/json",
+                      "User-Agent": "pibot-github-multica-sync",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      return resp.status, json.loads(resp.read().decode("utf-8"))
+              except urllib.error.HTTPError as err:
+                  body = err.read().decode("utf-8", errors="ignore")
+                  print(f"API POST {path} failed: HTTP {err.code} {body}", file=sys.stderr)
+                  raise
+
+          prefix_re = re.compile(rf"\b{re.escape(prefix)}-\d+\b", re.IGNORECASE)
+
+          if event_name == "issues":
+              item = event["issue"]
+              number = item["number"]
+              raw_title = (item.get("title") or "").strip()
+              raw_body = (item.get("body") or "").strip()
+              author = item.get("user", {}).get("login", "unknown")
+              html_url = item["html_url"]
+
+              title = f"[GH Issue #{number}] {raw_title}"[:280]
+              description = (
+                  f"同步自 GitHub Issue：[{html_url}]({html_url})\n"
+                  f"- **作者**：@{author}\n\n"
+                  f"---\n\n"
+                  f"{raw_body or '（无正文）'}"
+              )
+              status, created = api_post(
+                  "/api/issues",
+                  {
+                      "title": title,
+                      "description": description,
+                      "status": "backlog",
+                      "priority": "none",
+                      "project_id": project_id,
+                      "label_ids": [label_id],
+                  },
+              )
+              print(f"Created Multica issue {created.get('identifier')} ({created.get('id')}) for GH Issue #{number} [HTTP {status}]")
+
+          elif event_name == "pull_request_target":
+              pr = event["pull_request"]
+              number = pr["number"]
+              raw_title = (pr.get("title") or "").strip()
+              raw_body = (pr.get("body") or "").strip()
+              head_ref = pr.get("head", {}).get("ref") or ""
+              base_ref = pr.get("base", {}).get("ref") or ""
+              author = pr.get("user", {}).get("login", "unknown")
+              html_url = pr["html_url"]
+
+              # Skip if already referencing a Multica PIBOT-xx task (handled natively by Multica GitHub App)
+              combined = f"{head_ref}\n{raw_title}\n{raw_body}"
+              match = prefix_re.search(combined)
+              if match:
+                  print(f"PR #{number} already references {match.group(0).upper()}; skipping duplicate task creation.")
+                  sys.exit(0)
+
+              title = f"[GH PR #{number}] {raw_title}"[:280]
+              description = (
+                  f"同步自未关联任务号的 GitHub PR：[{html_url}]({html_url})\n"
+                  f"- **作者**：@{author}\n"
+                  f"- **分支**：`{head_ref}` → `{base_ref}`\n\n"
+                  f"---\n\n"
+                  f"{raw_body or '（无正文）'}"
+              )
+              status, created = api_post(
+                  "/api/issues",
+                  {
+                      "title": title,
+                      "description": description,
+                      "status": "backlog",
+                      "priority": "none",
+                      "project_id": project_id,
+                      "label_ids": [label_id],
+                  },
+              )
+              issue_id = created["id"]
+              print(f"Created Multica issue {created.get('identifier')} ({issue_id}) for GH PR #{number} [HTTP {status}]")
+
+              # Link PR to the newly created Multica issue (retry briefly while Multica webhook indexes the PR)
+              for attempt in range(1, 5):
+                  time.sleep(3)
+                  try:
+                      link_status, _ = api_post(
+                          f"/api/issues/{issue_id}/pull-requests",
+                          {"url": html_url},
+                      )
+                      print(f"Linked PR #{number} to {created.get('identifier')} [HTTP {link_status}]")
+                      break
+                  except urllib.error.HTTPError as err:
+                      if err.code != 404 or attempt == 4:
+                          break
+          PY
