@@ -2,6 +2,34 @@ import type { Provider, StreamOptions } from "@earendil-works/pi-ai";
 import { resolveHttpProxyUrlForTarget } from "@earendil-works/pi-ai/utils/node-http-proxy";
 import { AgentError } from "../core/errors.ts";
 
+type Json = Record<string, unknown>;
+const isJson = (value: unknown): value is Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Claude on Bedrock rejects a tool whose input schema has anyOf, oneOf or allOf at the root with
+ * a 400, and the Converse adapter sends edit_file's and memory_update's unchanged (the Anthropic
+ * Messages adapter drops them). Arguments are still validated against the full schema.
+ */
+export function withoutRootSchemaCombinators(payload: unknown): unknown {
+  if (!isJson(payload) || !isJson(payload.toolConfig) || !Array.isArray(payload.toolConfig.tools))
+    return payload;
+  return {
+    ...payload,
+    toolConfig: {
+      ...payload.toolConfig,
+      tools: payload.toolConfig.tools.map((tool: unknown) => {
+        const spec = isJson(tool) && isJson(tool.toolSpec) ? tool.toolSpec : undefined;
+        const input = spec && isJson(spec.inputSchema) ? spec.inputSchema : undefined;
+        if (!input || !isJson(input.json)) return tool;
+        const { anyOf, oneOf, allOf, ...json } = input.json;
+        if (anyOf === undefined && oneOf === undefined && allOf === undefined) return tool;
+        return { ...(tool as Json), toolSpec: { ...spec, inputSchema: { ...input, json } } };
+      }),
+    },
+  };
+}
+
 export function literalBedrock(provider: Provider): Provider {
   function request<T extends Parameters<Provider["streamSimple"]>[0]>(
     model: T,
@@ -39,6 +67,11 @@ export function literalBedrock(provider: Provider): Provider {
         profile: undefined,
         bearerToken: undefined,
         apiKey: undefined,
+        // Strip first so a caller's hook, such as cache diagnostics, sees the payload as sent.
+        onPayload: async (payload: unknown, selected: T) => {
+          const next = withoutRootSchemaCombinators(payload);
+          return (await options?.onPayload?.(next, selected)) ?? next;
+        },
       },
     };
   }
